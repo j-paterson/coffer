@@ -9,17 +9,27 @@ function loadDebt(ctx: Ctx): DebtAccount[] {
   // ground truth), not cumulative postings. The ledger drifts between
   // statement-date pads and fresh assertions, producing under-reported
   // card balances. Assertions are the canonical "what the issuer says."
+  //
+  // The latest assertion is taken across the canonical account AND every
+  // account merged into it: a replaced card comes back from the aggregator
+  // under a new id (merged into the original), and only that new id keeps
+  // receiving fresh balances.
   return ctx.db
     .prepare(
       /* sql */ `
-      WITH latest_asserts AS (
-        SELECT b.account_id, b.expected_usd, b.as_of
+      WITH ranked AS (
+        SELECT
+          COALESCE(src.merged_into, src.id) AS account_id,
+          b.expected_usd, b.as_of,
+          ROW_NUMBER() OVER (
+            PARTITION BY COALESCE(src.merged_into, src.id)
+            ORDER BY b.as_of DESC, b.source, b.account_id
+          ) AS rn
         FROM balance_assertions b
-        JOIN (
-          SELECT account_id, MAX(as_of) AS as_of
-          FROM balance_assertions
-          GROUP BY account_id
-        ) mx ON mx.account_id = b.account_id AND mx.as_of = b.as_of
+        JOIN accounts src ON src.id = b.account_id
+      ),
+      latest_asserts AS (
+        SELECT account_id, expected_usd, as_of FROM ranked WHERE rn = 1
       )
       SELECT
         a.id AS account_id,
