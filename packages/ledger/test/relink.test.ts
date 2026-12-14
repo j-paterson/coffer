@@ -219,3 +219,85 @@ describe("safety rules", () => {
     expect(planRelink(db, { prefix: P, seen: latestFeed(db, P) }).pairs).toEqual([]);
   });
 });
+
+describe("replaced cards (new last-4)", () => {
+  const SEEN = "2026-10-05T00:00:00Z";
+  const assertOn = (id: string, asOf: string) =>
+    db.query("INSERT INTO balance_assertions (account_id, as_of, expected_usd, source) VALUES (?, ?, 0, 'simplefin')").run(P + id, asOf);
+  const mergedInto = (id: string, canonical: string) =>
+    db.query("UPDATE accounts SET merged_into = ? WHERE id = ?").run(P + canonical, P + id);
+
+  test("pairs a card that stopped reporting with its same-name replacement", () => {
+    account("old", "Rewards Card (1234)", "2026-01-01", "2026-09-01T00:00:00Z");
+    account("new", "Rewards Card (5678)", "2026-10-05", SEEN);
+    account("checking", "Checking (9999)", "2026-01-01", SEEN);
+    const plan = planRelink(db, { prefix: P, seen: latestFeed(db, P) });
+    expect(plan.pairs.map((p) => [p.canonical, p.alias, p.reason, p.alias_name])).toEqual([
+      [P + "old", P + "new", "replaced", "Rewards Card (5678)"],
+    ]);
+    expect(plan.ambiguous).toEqual([]);
+  });
+
+  test("an exact-name reconnect is still reported as reconnected", () => {
+    account("old", "Rewards Card (1234)", "2026-01-01", "2026-09-01T00:00:00Z");
+    account("new", "Rewards Card (1234)", "2026-10-05", SEEN);
+    expect(planRelink(db, { prefix: P, seen: latestFeed(db, P) }).pairs.map((p) => p.reason)).toEqual(["reconnected"]);
+  });
+
+  test("a reconnect is not also offered as another card's replacement", () => {
+    account("old-a", "Rewards Card (1234)", "2026-01-01", "2026-09-01T00:00:00Z");
+    account("new-a", "Rewards Card (1234)", "2026-10-05", SEEN);
+    account("old-b", "Rewards Card (4321)", "2026-01-01", "2026-09-01T00:00:00Z");
+    const plan = planRelink(db, { prefix: P, seen: latestFeed(db, P) });
+    expect(plan.pairs.map((p) => [p.canonical, p.alias, p.reason])).toEqual([[P + "old-a", P + "new-a", "reconnected"]]);
+  });
+
+  test("two possible replacements are left alone", () => {
+    account("old", "Rewards Card (1234)", "2026-01-01", "2026-09-01T00:00:00Z");
+    account("new-1", "Rewards Card (5678)", "2026-10-05", SEEN);
+    account("new-2", "Rewards Card (9012)", "2026-10-05", SEEN);
+    const plan = planRelink(db, { prefix: P, seen: latestFeed(db, P) });
+    expect(plan.pairs).toEqual([]);
+    expect(plan.ambiguous).toEqual(["Northwind Bank · Rewards Card (1234) (possible replacement)"]);
+  });
+
+  test("a second card that overlaps the old one's history is not a replacement", () => {
+    account("old", "Rewards Card (1234)", "2026-01-01", "2026-09-01T00:00:00Z");
+    assertOn("old", "2026-08-31");
+    account("other", "Rewards Card (5678)", "2026-03-01", SEEN);
+    expect(planRelink(db, { prefix: P, seen: latestFeed(db, P) }).pairs).toEqual([]);
+  });
+
+  test("names without a last-4 only match exactly", () => {
+    account("old", "Rewards Card", "2026-01-01", "2026-09-01T00:00:00Z");
+    account("new", "Rewards Card (5678)", "2026-10-05", SEEN);
+    expect(planRelink(db, { prefix: P, seen: latestFeed(db, P) }).pairs).toEqual([]);
+  });
+
+  test("an account still reporting through a merged alias is not an orphan", () => {
+    // The original id went quiet after a reconnect; the reconnected id is
+    // merged into it and still in the feed. A second card with the same
+    // name is a different, live card.
+    account("orig", "Rewards Card (1234)", "2026-01-01", "2026-06-01T00:00:00Z");
+    account("recon", "Rewards Card (1234)", "2026-06-01", SEEN);
+    mergedInto("recon", "orig");
+    account("second", "Rewards Card (5678)", "2026-10-05", SEEN);
+    expect(planRelink(db, { prefix: P, seen: latestFeed(db, P) }).pairs).toEqual([]);
+  });
+
+  test("handoff dates span the old account's aliases", () => {
+    // orig → recon (merged) both stopped; the replacement must start after
+    // recon's last balance, not orig's.
+    account("orig", "Rewards Card (1234)", "2026-01-01", "2026-06-01T00:00:00Z");
+    account("recon", "Rewards Card (1234)", "2026-06-01", "2026-09-01T00:00:00Z");
+    assertOn("recon", "2026-09-20");
+    mergedInto("recon", "orig");
+    account("early", "Rewards Card (5678)", "2026-08-01", SEEN);
+    expect(planRelink(db, { prefix: P, seen: latestFeed(db, P) }).pairs).toEqual([]);
+    db.query("DELETE FROM balance_assertions WHERE account_id = ?").run(P + "early");
+    assertOn("early", "2026-09-21");
+    expect(planRelink(db, { prefix: P, seen: latestFeed(db, P) }).pairs.map((p) => [p.canonical, p.alias])).toEqual([
+      [P + "orig", P + "early"],
+    ]);
+  });
+});

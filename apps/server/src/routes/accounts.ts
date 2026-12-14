@@ -15,7 +15,7 @@ import { computeViewGroups, membersOfViewGroup } from "../lib/viewGroups";
 import { addDays, todayISO, buildCurrentCohortCte, buildCohortSessionsCte, COHORT_JOIN, walkSeveralCanonicals, breakdownByDate } from "@coffer/ledger/walker";
 import type { Account, Holding } from "../../../../packages/shared/types";
 import { runOperations, type Operation } from "@coffer/ledger/runner";
-import { applyRelinkPlan, latestFeed, planRelink, type RelinkPlan } from "@coffer/ledger";
+import { applyRelinkPlan, latestFeed, planRelink, staleFeeds, type RelinkPlan } from "@coffer/ledger";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -221,6 +221,13 @@ export function backupDb(ctx: Ctx, label: string): string {
 }
 
 route.get("/relink", (c) => c.json(relinkPlan(c.get("ctx") as Ctx)));
+
+// Cards still reporting a balance whose transactions stopped arriving
+// (usually a replaced card the aggregator can't see yet). Read-only.
+route.get("/feed-health", (c) => {
+  const ctx = c.get("ctx") as Ctx;
+  return c.json({ stale: staleFeeds(ctx.db, { prefix: RELINK_PREFIX, seen: latestFeed(ctx.db, RELINK_PREFIX) }) });
+});
 
 route.post("/relink", async (c) => {
   const ctx = c.get("ctx") as Ctx;

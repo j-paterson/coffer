@@ -10,6 +10,8 @@ const PLAN = {
       canonical: "simplefin:old",
       alias: "simplefin:new",
       label: "Northwind Bank · Rewards Card (1234)",
+      reason: "reconnected",
+      alias_name: "Rewards Card (1234)",
       duplicates: [{ txn_id: 2, keeper_txn_id: 1, date: "2026-09-10", description: "CAFE", amount: -20 }],
       needs_review: [],
       unmatched: 0,
@@ -58,4 +60,16 @@ test("merges only after review + confirm, sending the reviewed aliases", async (
   fireEvent.click(screen.getByRole("button", { name: /Merge 1 and remove 1 duplicates/ }));
   expect(await screen.findByText(/finance-pre-relink\.sqlite/)).toBeTruthy();
   expect(api.applyRelink).toHaveBeenCalledWith(["simplefin:new"], 1);
+});
+
+test("describes a replaced card with its new name", async () => {
+  const { api } = await import("../../lib/api");
+  (api.relinkPlan as ReturnType<typeof vi.fn>).mockResolvedValue({
+    pairs: [{ ...PLAN.pairs[0], reason: "replaced", alias_name: "Rewards Card (5678)", duplicates: [] }],
+    ambiguous: [],
+  });
+  renderWithClient(<RelinkBanner />);
+  expect(await screen.findByText("1 card was replaced with a new number, so it shows up twice.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Review & merge" }));
+  expect(screen.getByText("Rewards Card (5678)")).toBeTruthy();
 });

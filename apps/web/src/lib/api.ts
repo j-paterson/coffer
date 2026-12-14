@@ -124,12 +124,19 @@ async function triggerSync(path: string): Promise<SyncTriggerResponse> {
 
 /** Mirrors @coffer/ledger RelinkPlan (GET /api/accounts/relink). */
 export type RelinkDuplicate = { txn_id: number; keeper_txn_id: number; date: string; description: string | null; amount: number };
-export type RelinkPair = { canonical: string; alias: string; label: string; duplicates: RelinkDuplicate[]; needs_review: RelinkDuplicate[]; unmatched: number };
+export type RelinkPair = { canonical: string; alias: string; label: string; reason: "reconnected" | "replaced"; alias_name: string; duplicates: RelinkDuplicate[]; needs_review: RelinkDuplicate[]; unmatched: number };
 export type RelinkPlan = { pairs: RelinkPair[]; ambiguous: string[] };
+/** Mirrors @coffer/ledger StaleFeed (GET /api/accounts/feed-health). */
+export type StaleFeed = {
+  account_id: string; label: string; last_txn_date: string;
+  balance_as_of: string; balance: number; expected_balance: number;
+};
+export type FeedHealth = { stale: StaleFeed[] };
 export type RelinkResult = { backup: string; merged: { canonical: string; alias: string; removed: number }[] };
 
 export const api = {
   relinkPlan: () => get<RelinkPlan>("/api/accounts/relink"),
+  feedHealth: () => get<FeedHealth>("/api/accounts/feed-health"),
   applyRelink: async (aliases: string[], expected_removed: number): Promise<RelinkResult> => {
     const res = await fetch("/api/accounts/relink", {
       method: "POST",

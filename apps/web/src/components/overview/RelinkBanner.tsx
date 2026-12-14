@@ -3,8 +3,20 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type RelinkPlan } from "../../lib/api";
 import { usePrivateFormat } from "../../lib/privacy";
 
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+function summary(plan: RelinkPlan, dupCount: number): string {
+  const replaced = plan.pairs.filter((p) => p.reason === "replaced").length;
+  const reconnected = plan.pairs.length - replaced;
+  const parts: string[] = [];
+  if (reconnected > 0) parts.push(`${plural(reconnected, "account was", "accounts were")} reconnected with new ids`);
+  if (replaced > 0) parts.push(`${plural(replaced, "card was", "cards were")} replaced with a new number`);
+  const dups = dupCount > 0 ? ` and ${plural(dupCount, "transaction is", "transactions are")} duplicated` : "";
+  return `${parts.join(" and ")}, so ${plan.pairs.length === 1 ? "it shows" : "they show"} up twice${dups}.`;
+}
+
 /** Shown when a reconnect at the aggregator minted new ids for accounts we
- *  already track. Nothing changes until the user reviews and confirms; the
+ *  already track, or an issuer replaced a card (new last-4). Nothing changes until the user reviews and confirms; the
  *  server backs the database up before merging. */
 export function RelinkBanner() {
   const qc = useQueryClient();
@@ -42,10 +54,7 @@ export function RelinkBanner() {
   return (
     <div data-testid="relink-banner" className="mb-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span>
-          {plan.pairs.length} account{plan.pairs.length === 1 ? " was" : "s were"} reconnected with new ids, so they show up
-          twice and {dupCount} transaction{dupCount === 1 ? " is" : "s are"} duplicated.
-        </span>
+        <span>{summary(plan, dupCount)}</span>
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
@@ -59,7 +68,9 @@ export function RelinkBanner() {
           {plan.pairs.map((p) => (
             <details key={p.alias} className="rounded border border-amber-200 bg-white px-2 py-1">
               <summary className="cursor-pointer">
-                <span className="font-medium">{p.label}</span> · {p.duplicates.length} duplicate
+                <span className="font-medium">{p.label}</span>
+                {p.reason === "replaced" && <> → <span className="font-medium">{p.alias_name}</span> (replacement card)</>}
+                {" "}· {p.duplicates.length} duplicate
                 {p.duplicates.length === 1 ? "" : "s"} to remove
                 {p.needs_review.length > 0 && ` · ${p.needs_review.length} possible duplicates kept for you to check`}
                 {p.unmatched > 0 && ` · ${p.unmatched} with no match kept`}

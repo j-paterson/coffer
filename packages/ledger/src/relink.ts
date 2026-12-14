@@ -7,7 +7,10 @@ import type { Database } from "bun:sqlite";
 //
 //   1. pairs each account that disappeared from the provider's feed
 //      ("orphan") with the one new account carrying the same institution and
-//      name (names include the last-4, e.g. "Rewards Card (1234)");
+//      name (names include the last-4, e.g. "Rewards Card (1234)"). Failing
+//      that, it pairs on the name without the last-4: an issuer replacing a
+//      card (lost, compromised, re-issued) changes the number, and the
+//      aggregator reports the replacement as a new account;
 //   2. deletes the new account's transactions that duplicate ones already on
 //      the orphan: same amount, dates within a few days, matching text once
 //      masked digits are ignored, and dated no later than the orphan's last
@@ -39,6 +42,11 @@ export interface RelinkPair {
   /** New account id from the reconnect — becomes an alias. */
   alias: string;
   label: string;
+  /** "reconnected": same name and last-4, new id. "replaced": same card
+   *  name, new last-4 (the issuer re-issued the card). */
+  reason: "reconnected" | "replaced";
+  /** The alias's own name — differs from the label's when replaced. */
+  alias_name: string;
   /** Duplicate transactions (on the alias) to delete. */
   duplicates: RelinkDuplicate[];
   /** Likely duplicates left in place: the text differs, or the transaction
@@ -76,6 +84,11 @@ type AccountRow = {
 type PostingRow = { posting_id: number; txn_id: number; date: string; description: string | null; amount: number };
 
 const keyOf = (a: AccountRow) => `${a.institution}\u0000${a.display_name}`;
+// "Rewards Card (1234)" → "Rewards Card". Null when the name carries no
+// last-4, so cards without one are only ever matched on the exact name.
+const LAST4 = /\s*\((?:\.{0,3}|X*)\d{3,5}\)\s*$/;
+const baseKeyOf = (a: AccountRow) =>
+  LAST4.test(a.display_name) ? `${a.institution}\u0000${a.display_name.replace(LAST4, "")}` : null;
 // Providers mask digits differently across connections ("XXXX4145" vs the
 // full number), so compare descriptions with digits and X-runs removed.
 const normDesc = (d: string | null) =>
@@ -86,53 +99,86 @@ const days = (iso: string) => Date.parse(iso.slice(0, 10)) / DAY_MS;
 /** Read-only: work out which accounts to relink and which transactions are
  *  duplicates. Apply with `applyRelinkPlan`. */
 export function planRelink(db: Database, opts: RelinkOpts): RelinkPlan {
+  // Dates and feed membership span each account's aliases: a canonical
+  // account whose earlier alias still reports is alive, not orphaned, and
+  // its history ends where the alias's does.
   const accounts = db
     .query(
       `SELECT a.id, a.institution, a.display_name,
               (SELECT MIN(as_of) FROM balance_assertions b WHERE b.account_id = a.id) AS first_as_of,
-              (SELECT MAX(as_of) FROM balance_assertions b WHERE b.account_id = a.id) AS last_as_of,
+              (SELECT MAX(b.as_of) FROM balance_assertions b JOIN accounts g ON g.id = b.account_id
+                WHERE g.id = a.id OR g.merged_into = a.id) AS last_as_of,
               (SELECT COUNT(*) FROM accounts m WHERE m.merged_into = a.id) AS aliased_by
        FROM accounts a
        WHERE a.id LIKE ? AND a.merged_into IS NULL AND a.active = 1`,
     )
     .all(`${opts.prefix}%`) as AccountRow[];
+  const liveAliasOf = new Set(
+    (db.query(`SELECT id, merged_into FROM accounts WHERE merged_into IS NOT NULL AND id LIKE ?`)
+      .all(`${opts.prefix}%`) as { id: string; merged_into: string }[])
+      .filter((r) => opts.seen.has(r.id))
+      .map((r) => r.merged_into),
+  );
 
-  const orphansByKey = new Map<string, AccountRow[]>();
-  const freshByKey = new Map<string, AccountRow[]>();
+  const orphans: AccountRow[] = [];
+  const fresh: AccountRow[] = [];
   for (const a of accounts) {
-    const bucket = opts.seen.has(a.id) ? freshByKey : orphansByKey;
-    const k = keyOf(a);
-    bucket.set(k, [...(bucket.get(k) ?? []), a]);
+    if (opts.seen.has(a.id)) fresh.push(a);
+    else if (!liveAliasOf.has(a.id)) orphans.push(a);
+    // else: reporting through an alias — neither side of a relink.
   }
 
-  const matchedPairs: { canonical: AccountRow; alias: AccountRow }[] = [];
+  const matchedPairs: { canonical: AccountRow; alias: AccountRow; reason: RelinkPair["reason"] }[] = [];
   const ambiguous: string[] = [];
-  for (const [k, orphans] of orphansByKey) {
-    const fresh = freshByKey.get(k);
-    if (!fresh) continue; // closed or temporarily missing — nothing to relink
-    const canonical = orphans[0]!;
-    const alias = fresh[0]!;
-    const label = `${canonical.institution} · ${canonical.display_name}`;
-    if (orphans.length !== 1 || fresh.length !== 1) {
-      ambiguous.push(label);
-      continue;
+  const pairedOrphans = new Set<string>();
+  const pairedFresh = new Set<string>();
+  const group = (rows: AccountRow[], key: (a: AccountRow) => string | null) => {
+    const m = new Map<string, AccountRow[]>();
+    for (const a of rows) {
+      const k = key(a);
+      if (k != null) m.set(k, [...(m.get(k) ?? []), a]);
     }
-    if (opts.only && !opts.only.has(alias.id)) continue;
-    // A reconnect means the old account stopped syncing before the new one
-    // started. Two real same-name accounts both sync on the same dates, so
-    // overlapping balance histories (beyond a day of clock skew) rule a pair
-    // out — e.g. when one of them is merely missing from a partial sync.
-    const handoff =
-      canonical.last_as_of != null &&
-      alias.first_as_of != null &&
-      days(canonical.last_as_of) <= days(alias.first_as_of) + 1;
-    // Something already merged into the alias would end up two hops from
-    // its canonical, which the walker doesn't follow.
-    if (!handoff || alias.aliased_by > 0) {
-      ambiguous.push(label);
-      continue;
+    return m;
+  };
+  // Pass 1: exact name (a reconnect). Pass 2: name minus last-4 (a
+  // replacement card), over whatever pass 1 left — so a reconnected card
+  // never also counts as some other card's replacement.
+  for (const reason of ["reconnected", "replaced"] as const) {
+    const key = reason === "reconnected" ? keyOf : baseKeyOf;
+    const freshByKey = group(fresh.filter((a) => !pairedFresh.has(a.id)), key);
+    for (const [k, olds] of group(orphans.filter((a) => !pairedOrphans.has(a.id)), key)) {
+      const news = freshByKey.get(k);
+      if (!news) continue; // closed or temporarily missing — nothing to relink
+      const canonical = olds[0]!;
+      const alias = news[0]!;
+      const label = `${canonical.institution} · ${canonical.display_name}`;
+      if (olds.length !== 1 || news.length !== 1) {
+        ambiguous.push(reason === "reconnected" ? label : `${label} (possible replacement)`);
+        for (const a of olds) pairedOrphans.add(a.id);
+        for (const a of news) pairedFresh.add(a.id);
+        continue;
+      }
+      // Claimed even when filtered out below, so pass 2 can't re-pair it.
+      pairedOrphans.add(canonical.id);
+      pairedFresh.add(alias.id);
+      // A reconnect or replacement means the old account stopped syncing
+      // before the new one started. Two real same-name accounts both sync on
+      // the same dates, so overlapping balance histories (beyond a day of
+      // clock skew) rule a pair out — e.g. when one of them is merely
+      // missing from a partial sync.
+      const handoff =
+        canonical.last_as_of != null &&
+        alias.first_as_of != null &&
+        days(canonical.last_as_of) <= days(alias.first_as_of) + 1;
+      // Something already merged into the alias would end up two hops from
+      // its canonical, which the walker doesn't follow.
+      if (!handoff || alias.aliased_by > 0) {
+        ambiguous.push(label);
+        continue;
+      }
+      if (opts.only && !opts.only.has(alias.id)) continue;
+      matchedPairs.push({ canonical, alias, reason });
     }
-    matchedPairs.push({ canonical, alias });
   }
 
   const aliasIds = new Set(matchedPairs.map((p) => p.alias.id));
@@ -195,10 +241,12 @@ export function planRelink(db: Database, opts: RelinkOpts): RelinkPlan {
   const legsOf = db.query(
     `SELECT id AS posting_id, account_id FROM postings WHERE txn_id = ? AND account_id NOT LIKE 'equity:%'`,
   );
-  const pairs: RelinkPair[] = matchedPairs.map(({ canonical, alias }) => ({
+  const pairs: RelinkPair[] = matchedPairs.map(({ canonical, alias, reason }) => ({
     canonical: canonical.id,
     alias: alias.id,
     label: `${canonical.institution} · ${canonical.display_name}`,
+    reason,
+    alias_name: alias.display_name,
     duplicates: [],
     needs_review: [],
     unmatched: unmatchedByAlias.get(alias.id) ?? 0,

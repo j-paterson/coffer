@@ -37,6 +37,7 @@ import {
 } from "../components/overview/rows";
 import { WalletComposition } from "../components/overview/WalletComposition";
 import { RelinkBanner } from "../components/overview/RelinkBanner";
+import { StaleFeedBanner } from "../components/overview/StaleFeedBanner";
 import {
   ChartPlaceholder,
   GranularitySwitch,
@@ -709,6 +710,7 @@ export function Overview() {
       </section>
 
       <RelinkBanner />
+      <StaleFeedBanner />
 
       <div className="mb-3 flex items-center justify-between gap-4">
         <button
