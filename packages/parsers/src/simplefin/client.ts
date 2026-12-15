@@ -31,14 +31,22 @@ export interface SimpleFinAccount {
   name: string;
   currency?: string;
   balance: string;
+  /** Unix seconds: when SimpleFIN last refreshed this balance from the bank. */
+  "balance-date"?: number;
   org?: { name?: string; domain?: string };
   transactions?: SimpleFinTransaction[];
   holdings?: SimpleFinHolding[];
 }
 
+/** SimpleFIN has reported problems (e.g. a connection needing
+ *  reauthentication) as `errors: string[]` and as `errlist`, whose entries
+ *  may be strings or objects carrying a message. */
+export type SimpleFinError = string | { msg?: string; message?: string; code?: string; [k: string]: unknown };
+
 export interface SimpleFinAccountsResponse {
   accounts: SimpleFinAccount[];
-  errlist?: string[];
+  errors?: SimpleFinError[];
+  errlist?: SimpleFinError[];
 }
 
 export interface SplitAccessUrl {

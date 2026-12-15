@@ -73,3 +73,15 @@ test("debt balance follows the newest assertion across merged accounts", async (
   expect(byId).toEqual({ "card:old": 250, "card:plain": 500 });
   expect(body.total_debt).toBeCloseTo(750, 2);
 });
+
+test("on a same-day tie the most recently refreshed member wins", async () => {
+  db.prepare(
+    `INSERT INTO accounts (id, display_name, institution, type, currency, active, mode, merged_into, provider_refreshed_at)
+     VALUES ('card:a', 'a', 'Bank', 'credit', 'USD', 1, 'live', NULL, '2026-01-31T00:00:00Z'),
+            ('card:b', 'b', 'Bank', 'credit', 'USD', 1, 'live', 'card:a', '2026-03-31T00:00:00Z')`,
+  ).run();
+  // 'card:a' sorts first by id, but its balance is the frozen one.
+  db.prepare(`INSERT INTO balance_assertions (account_id, as_of, expected_usd, source) VALUES ('card:a', '2026-03-31', -900, 'feed'), ('card:b', '2026-03-31', -40, 'feed')`).run();
+  const body = (await (await makeApp(db).request("/api/debt")).json()) as { accounts: { account_id: string; balance: number }[] };
+  expect(body.accounts.find((a) => a.account_id === "card:a")?.balance).toBe(40);
+});

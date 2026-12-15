@@ -77,3 +77,42 @@ test("POST backs up first, then merges only the reviewed pairs", async () => {
   expect((db.query("SELECT COUNT(*) n FROM transactions_v2").get() as { n: number }).n).toBe(1);
   expect(((await (await app.request("/api/accounts/relink")).json()) as any).pairs).toEqual([]);
 });
+
+test("a replaced card the aggregator still returns, but stopped refreshing, pairs with its replacement", async () => {
+  const d = new Database(":memory:");
+  d.exec("PRAGMA foreign_keys = ON");
+  applyMigrations(d);
+  const SYNC = "2026-10-05T00:00:00Z";
+  const acct = d.query(
+    `INSERT INTO accounts (id, display_name, institution, type, mode, active, last_seen_at, provider_refreshed_at)
+     VALUES (?, ?, 'Northwind Bank', 'credit', 'live', 1, ?, ?)`,
+  );
+  acct.run("simplefin:dead", "Travel Card (1111)", SYNC, "2026-08-20T00:00:00.000Z");
+  acct.run("simplefin:repl", "Travel Card (2222)", SYNC, "2026-10-04T20:00:00.000Z");
+  acct.run("simplefin:other", "Cash Card (3333)", SYNC, "2026-10-04T20:00:00.000Z");
+  const assert = d.query(
+    `INSERT INTO balance_assertions (account_id, as_of, expected_usd, source) VALUES (?, ?, -50, 'simplefin')`,
+  );
+  assert.run("simplefin:dead", "2026-08-20");
+  assert.run("simplefin:repl", "2026-10-04");
+  assert.run("simplefin:other", "2026-10-04");
+  postTransaction(d, { date: "2026-08-15", description: "CAFE", postings: [...oneSided("simplefin:dead", -50)] });
+  postTransaction(d, { date: "2026-09-25", description: "CAFE", postings: [...oneSided("simplefin:repl", -50)] });
+
+  const app = makeApp(d);
+  const plan = (await (await app.request("/api/accounts/relink")).json()) as any;
+  expect(plan.pairs.map((p: any) => [p.canonical, p.alias, p.reason])).toEqual([
+    ["simplefin:dead", "simplefin:repl", "replaced"],
+  ]);
+
+  const health = (await (await app.request("/api/accounts/feed-health")).json()) as any;
+  expect(health.frozen.map((f: any) => f.account_id)).toEqual(["simplefin:dead"]);
+  expect(health.institutions).toEqual([
+    {
+      institution: "Northwind Bank",
+      refreshed_at: "2026-10-04T20:00:00.000Z",
+      next_expected_at: "2026-10-05T20:00:00.000Z",
+    },
+  ]);
+  d.close();
+});

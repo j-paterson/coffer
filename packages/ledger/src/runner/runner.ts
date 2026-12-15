@@ -60,13 +60,14 @@ function upsertAccount(
   draft: Extract<Operation, { kind: "account_discovery" }>["draft"],
 ): void {
   db.query(
-    `INSERT INTO accounts (id, display_name, institution, type, currency, mode, active)
-     VALUES (?, ?, ?, ?, ?, ?, 1)
+    `INSERT INTO accounts (id, display_name, institution, type, currency, mode, active, provider_refreshed_at)
+     VALUES (?, ?, ?, ?, ?, ?, 1, ?)
      ON CONFLICT(id) DO UPDATE SET
        display_name = excluded.display_name,
        institution = excluded.institution,
        type = excluded.type,
-       mode = excluded.mode`,
+       mode = excluded.mode,
+       provider_refreshed_at = COALESCE(excluded.provider_refreshed_at, accounts.provider_refreshed_at)`,
   ).run(
     draft.id,
     draft.display_name,
@@ -74,6 +75,7 @@ function upsertAccount(
     draft.type,
     draft.currency ?? "USD",
     draft.mode,
+    draft.refreshed_at ?? null,
   );
 }
 

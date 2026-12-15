@@ -107,6 +107,14 @@ describe("runOperations", () => {
     expect(row).toEqual({ display_name: "New", mode: "live" });
   });
 
+  test("account_discovery records the provider refresh time and keeps it when a later sync omits it", async () => {
+    const draft = { id: "acct:r", display_name: "R", institution: "test", type: "credit", mode: "live" } as const;
+    await runOperations(db, gen({ kind: "account_discovery", draft: { ...draft, refreshed_at: "2026-04-10T20:00:00.000Z" } }));
+    await runOperations(db, gen({ kind: "account_discovery", draft }));
+    const row = db.query("SELECT provider_refreshed_at r FROM accounts WHERE id = ?").get("acct:r") as { r: string };
+    expect(row.r).toBe("2026-04-10T20:00:00.000Z");
+  });
+
   test("sync_warning op records to sync_warnings (does not throw)", async () => {
     await runOperations(
       db,

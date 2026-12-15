@@ -80,6 +80,9 @@ export interface AccountDraft {
   mode: "live" | "manual";
   external_id?: string | null;
   source?: string | null;
+  /** ISO timestamp the provider last refreshed this account from the
+   *  institution (not when we synced). Omitted when the provider doesn't say. */
+  refreshed_at?: string | null;
 }
 
 export interface SyncWarning {

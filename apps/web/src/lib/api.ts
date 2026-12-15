@@ -131,7 +131,11 @@ export type StaleFeed = {
   account_id: string; label: string; last_txn_date: string;
   balance_as_of: string; balance: number; expected_balance: number;
 };
-export type FeedHealth = { stale: StaleFeed[] };
+/** An account the aggregator keeps returning but stopped refreshing. */
+export type FrozenFeed = { account_id: string; label: string; refreshed_at: string; institution_refreshed_at: string };
+/** When the aggregator last refreshed an institution, and roughly when next. */
+export type InstitutionRefresh = { institution: string; refreshed_at: string; next_expected_at: string };
+export type FeedHealth = { stale: StaleFeed[]; frozen?: FrozenFeed[]; institutions?: InstitutionRefresh[] };
 export type RelinkResult = { backup: string; merged: { canonical: string; alias: string; removed: number }[] };
 
 export const api = {

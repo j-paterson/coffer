@@ -15,7 +15,7 @@ import { computeViewGroups, membersOfViewGroup } from "../lib/viewGroups";
 import { addDays, todayISO, buildCurrentCohortCte, buildCohortSessionsCte, COHORT_JOIN, walkSeveralCanonicals, breakdownByDate } from "@coffer/ledger/walker";
 import type { Account, Holding } from "../../../../packages/shared/types";
 import { runOperations, type Operation } from "@coffer/ledger/runner";
-import { applyRelinkPlan, latestFeed, planRelink, staleFeeds, type RelinkPlan } from "@coffer/ledger";
+import { applyRelinkPlan, feedFreshness, latestFeed, planRelink, staleFeeds, type RelinkPlan } from "@coffer/ledger";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -203,8 +203,18 @@ route.get("/", (c) => {
 // what would be merged; POST (a user click) backs the DB up, then merges.
 const RELINK_PREFIX = "simplefin:";
 
-function relinkPlan(ctx: Ctx, only?: ReadonlySet<string>): RelinkPlan {
+/** Accounts in the latest sync, minus ones the provider keeps returning but
+ *  stopped refreshing: a replaced card's old id lingers in the feed, and
+ *  counting it as live would stop it pairing with its replacement. */
+function liveFeed(ctx: Ctx): Set<string> {
   const seen = latestFeed(ctx.db, RELINK_PREFIX);
+  const { frozen_ids } = feedFreshness(ctx.db, { prefix: RELINK_PREFIX, seen });
+  for (const id of frozen_ids) seen.delete(id);
+  return seen;
+}
+
+function relinkPlan(ctx: Ctx, only?: ReadonlySet<string>): RelinkPlan {
+  const seen = liveFeed(ctx);
   if (seen.size === 0) return { pairs: [], ambiguous: [] };
   return planRelink(ctx.db, { prefix: RELINK_PREFIX, seen, only });
 }
@@ -222,11 +232,17 @@ export function backupDb(ctx: Ctx, label: string): string {
 
 route.get("/relink", (c) => c.json(relinkPlan(c.get("ctx") as Ctx)));
 
-// Cards still reporting a balance whose transactions stopped arriving
-// (usually a replaced card the aggregator can't see yet). Read-only.
+// Feed health, read-only:
+// - stale: cards still reporting a balance whose transactions stopped
+//   arriving (usually a replaced card the aggregator can't see yet);
+// - frozen: accounts the aggregator returns but stopped refreshing;
+// - institutions: when each was last refreshed, and roughly when next.
 route.get("/feed-health", (c) => {
   const ctx = c.get("ctx") as Ctx;
-  return c.json({ stale: staleFeeds(ctx.db, { prefix: RELINK_PREFIX, seen: latestFeed(ctx.db, RELINK_PREFIX) }) });
+  const seen = latestFeed(ctx.db, RELINK_PREFIX);
+  const { institutions, frozen, frozen_ids } = feedFreshness(ctx.db, { prefix: RELINK_PREFIX, seen });
+  for (const id of frozen_ids) seen.delete(id);
+  return c.json({ stale: staleFeeds(ctx.db, { prefix: RELINK_PREFIX, seen }), frozen, institutions });
 });
 
 route.post("/relink", async (c) => {

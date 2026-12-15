@@ -42,3 +42,24 @@ test("lists each card with missing transactions", async () => {
   expect(screen.getByText("Northwind Bank · Rewards Card (1234)")).toBeTruthy();
   expect(screen.getByText(/Nothing has posted since 2026-02-05/)).toBeTruthy();
 });
+
+test("lists accounts the aggregator stopped refreshing", async () => {
+  const { api } = await import("../../lib/api");
+  (api.feedHealth as ReturnType<typeof vi.fn>).mockResolvedValue({
+    stale: [],
+    frozen: [
+      {
+        account_id: "simplefin:old",
+        label: "Northwind Bank · Travel Card (1111)",
+        refreshed_at: "2026-02-01T12:00:00.000Z",
+        institution_refreshed_at: "2026-03-30T12:00:00.000Z",
+      },
+    ],
+    institutions: [],
+  });
+  renderWithClient(<StaleFeedBanner />);
+  const el = await screen.findByTestId("frozen-feeds");
+  expect(el.textContent).toContain("1 account stopped updating");
+  expect(el.textContent).toContain("Travel Card (1111)");
+  expect(el.textContent).toContain("replaced");
+});

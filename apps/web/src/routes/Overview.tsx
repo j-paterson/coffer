@@ -37,6 +37,7 @@ import {
 } from "../components/overview/rows";
 import { WalletComposition } from "../components/overview/WalletComposition";
 import { RelinkBanner } from "../components/overview/RelinkBanner";
+import { BankRefreshStatus } from "../components/overview/BankRefreshStatus";
 import { StaleFeedBanner } from "../components/overview/StaleFeedBanner";
 import {
   ChartPlaceholder,
@@ -735,6 +736,7 @@ export function Overview() {
             />
             show inactive
           </label>
+          <BankRefreshStatus />
           <div className="flex items-center gap-1">
             <button
               type="button"

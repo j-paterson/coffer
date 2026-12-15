@@ -23,7 +23,9 @@ function loadDebt(ctx: Ctx): DebtAccount[] {
           b.expected_usd, b.as_of,
           ROW_NUMBER() OVER (
             PARTITION BY COALESCE(src.merged_into, src.id)
-            ORDER BY b.as_of DESC, b.source, b.account_id
+            -- Same-day tie: trust the account the provider refreshed most
+            -- recently (a dead feed can carry a stale balance dated today).
+            ORDER BY b.as_of DESC, src.provider_refreshed_at DESC, b.source, b.account_id
           ) AS rn
         FROM balance_assertions b
         JOIN accounts src ON src.id = b.account_id

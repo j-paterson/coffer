@@ -27,6 +27,24 @@ function isoDateUtc(unix: number): string {
   return new Date(unix * 1000).toISOString().slice(0, 10);
 }
 
+/** SimpleFIN's refresh time for an account's balance, if it gave a sane one. */
+function balanceRefreshedAt(acct: SimpleFinAccount): string | null {
+  const t = acct["balance-date"];
+  if (typeof t !== "number" || !Number.isFinite(t) || t <= 0) return null;
+  return new Date(t * 1000).toISOString();
+}
+
+function errorText(e: unknown): string | null {
+  if (typeof e === "string") return e.trim() || null;
+  if (e && typeof e === "object") {
+    const o = e as Record<string, unknown>;
+    const msg = o.msg ?? o.message;
+    if (typeof msg === "string" && msg.trim()) return typeof o.code === "string" ? `${o.code}: ${msg}` : msg;
+    return JSON.stringify(e);
+  }
+  return null;
+}
+
 function emitHolding(
   sfId: string,
   asOf: string,
@@ -106,6 +124,10 @@ function emitAccount(
 ): void {
   const o = overrides[acct.id] ?? {};
   const ledgerId = `${SOURCE}:${acct.id}`;
+  // Date the balance by when SimpleFIN actually refreshed it, not by when we
+  // asked: a dead feed keeps returning a balance frozen weeks ago.
+  const refreshedAt = balanceRefreshedAt(acct);
+  const balAsOf = refreshedAt && refreshedAt.slice(0, 10) < asOf ? refreshedAt.slice(0, 10) : asOf;
 
   ops.push({
     kind: "account_discovery",
@@ -118,14 +140,15 @@ function emitAccount(
       mode: "live",
       external_id: acct.id,
       source: SOURCE,
+      ...(refreshedAt ? { refreshed_at: refreshedAt } : {}),
     },
   });
 
   const balExternalId = makeExternalId({
     source: SOURCE,
     account: acct.id,
-    intrinsic: `balance:${asOf}`,
-    fallback: () => `balance:${asOf}`,
+    intrinsic: `balance:${balAsOf}`,
+    fallback: () => `balance:${balAsOf}`,
   });
   ops.push({
     kind: "raw_event",
@@ -135,14 +158,15 @@ function emitAccount(
       account_id: acct.id,
       balance: acct.balance,
       currency: acct.currency ?? "USD",
-      as_of: asOf,
+      as_of: balAsOf,
+      ...(refreshedAt ? { balance_date: refreshedAt } : {}),
     },
   });
   ops.push({
     kind: "assertion",
     draft: {
       account_id: ledgerId,
-      as_of: asOf,
+      as_of: balAsOf,
       expected_usd: parseFloat(acct.balance),
       source: SOURCE,
     },
@@ -265,8 +289,9 @@ function mergeWindows(responses: SimpleFinAccountsResponse[]): {
   const seenErr = new Set<string>();
   const errlist: string[] = [];
   for (const r of responses) {
-    for (const msg of (r.errlist ?? [])) {
-      if (!seenErr.has(msg)) {
+    for (const raw of [...(r.errors ?? []), ...(r.errlist ?? [])]) {
+      const msg = errorText(raw);
+      if (msg && !seenErr.has(msg)) {
         seenErr.add(msg);
         errlist.push(msg);
       }

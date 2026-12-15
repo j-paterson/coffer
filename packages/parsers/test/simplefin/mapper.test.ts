@@ -481,3 +481,78 @@ describe("mapSimpleFinResponses — multi-window merge", () => {
     expect(ops.filter((o) => o.kind === "account_discovery")).toHaveLength(1);
   });
 });
+
+describe("mapSimpleFinResponses — provider refresh time", () => {
+  const acct = (extra: Record<string, unknown>) => ({
+    id: "card-1",
+    name: "Rewards Card",
+    currency: "USD",
+    balance: "-300.00",
+    org: { name: "Northwind Bank" },
+    ...extra,
+  });
+  // 2026-04-10T12:00:00Z
+  const APR10 = Date.UTC(2026, 3, 10, 12) / 1000;
+
+  test("dates the balance by balance-date when the provider refreshed earlier", () => {
+    const ops = mapSimpleFinResponses({
+      responses: [{ accounts: [acct({ "balance-date": APR10 })] }],
+      asOf: "2026-05-01",
+      overrides: {},
+    });
+    const disc = ops.find((o) => o.kind === "account_discovery") as any;
+    expect(disc.draft.refreshed_at).toBe("2026-04-10T12:00:00.000Z");
+    const raw = ops.find((o) => o.kind === "raw_event") as any;
+    expect(raw.external_id).toBe("simplefin:card-1:balance:2026-04-10");
+    expect(raw.payload.as_of).toBe("2026-04-10");
+    const a = ops.find((o) => o.kind === "assertion") as any;
+    expect(a.draft.as_of).toBe("2026-04-10");
+    expect(a.event_refs[0].external_id).toBe("simplefin:card-1:balance:2026-04-10");
+  });
+
+  test("never dates a balance after the sync date", () => {
+    const ops = mapSimpleFinResponses({
+      responses: [{ accounts: [acct({ "balance-date": Date.UTC(2026, 4, 3) / 1000 })] }],
+      asOf: "2026-05-01",
+      overrides: {},
+    });
+    const a = ops.find((o) => o.kind === "assertion") as any;
+    expect(a.draft.as_of).toBe("2026-05-01");
+  });
+
+  test("ignores a missing or nonsense balance-date", () => {
+    for (const bd of [undefined, 0, -5, Number.NaN]) {
+      const ops = mapSimpleFinResponses({
+        responses: [{ accounts: [acct(bd === undefined ? {} : { "balance-date": bd })] }],
+        asOf: "2026-05-01",
+        overrides: {},
+      });
+      const disc = ops.find((o) => o.kind === "account_discovery") as any;
+      expect("refreshed_at" in disc.draft).toBe(false);
+      const a = ops.find((o) => o.kind === "assertion") as any;
+      expect(a.draft.as_of).toBe("2026-05-01");
+    }
+  });
+});
+
+describe("mapSimpleFinResponses — provider errors", () => {
+  const warnings = (r: SimpleFinAccountsResponse) =>
+    mapSimpleFinResponses({ responses: [r], asOf: "2026-05-01", overrides: {} })
+      .filter((o) => o.kind === "sync_warning")
+      .map((o: any) => o.message ?? o.warning?.message ?? JSON.stringify(o));
+
+  test("surfaces messages from `errors` as well as `errlist`", () => {
+    const w = warnings({
+      accounts: [],
+      errors: ["Connection to Northwind Bank may need attention"],
+      errlist: [{ code: "auth", msg: "Reauthenticate Summit Brokerage" }],
+    });
+    expect(w.join("\n")).toContain("Connection to Northwind Bank may need attention");
+    expect(w.join("\n")).toContain("auth: Reauthenticate Summit Brokerage");
+  });
+
+  test("dedupes the same message across both fields and skips blanks", () => {
+    const w = warnings({ accounts: [], errors: ["same", "  "], errlist: ["same"] });
+    expect(w).toHaveLength(1);
+  });
+});
